@@ -33,7 +33,7 @@
       overflow: hidden;
     }
 
-    /* القائمة الجانبية لإدارة الـ APIs */
+    /* القائمة الجانبية لإدارة الـ APIs والمحادثات السابقة */
     .sidebar {
       width: 340px;
       background: var(--panel);
@@ -47,8 +47,74 @@
 
     .sidebar h2 {
       margin: 0;
-      font-size: 18px;
+      font-size: 16px;
       color: var(--accent);
+    }
+
+    .section-box {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .history-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-height: 180px;
+      overflow-y: auto;
+    }
+
+    .history-item {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 8px 10px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      transition: 0.15s;
+    }
+
+    .history-item.active {
+      border-color: var(--accent);
+      background: #172554;
+    }
+
+    .history-item-info {
+      flex: 1;
+      min-width: 0;
+    }
+
+    .history-item-title {
+      font-size: 12px;
+      font-weight: bold;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .history-item-meta {
+      font-size: 11px;
+      color: var(--muted);
+    }
+
+    .memory-toggle {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text);
+      cursor: pointer;
+    }
+
+    .memory-toggle input {
+      width: auto;
+      margin: 0;
     }
 
     .agent-card {
@@ -127,6 +193,12 @@
       color: white;
       padding: 5px 8px;
       font-size: 12px;
+    }
+
+    .btn-mini {
+      padding: 5px 8px;
+      font-size: 11px;
+      width: auto;
     }
 
     /* منطقة المحادثة */
@@ -220,6 +292,7 @@
     .row {
       display: flex;
       gap: 8px;
+      align-items: center;
     }
 
     @media (max-width: 800px) {
@@ -232,12 +305,12 @@
       .sidebar {
         width: 100%;
         height: auto;
-        max-height: 45vh;
+        max-height: 48vh;
         border-left: none;
         border-bottom: 1px solid var(--border);
       }
       .chat-container {
-        height: 55vh;
+        height: 52vh;
       }
     }
   </style>
@@ -246,19 +319,35 @@
 
   <!-- القائمة الجانبية -->
   <aside class="sidebar">
-    <h2>إدارة النماذج (APIs)</h2>
-    <div id="agentsList"></div>
-    <button class="btn-primary" onclick="addAgent()">+ إضافة ذكاء اصطناعي جديد</button>
-    <button class="btn-secondary" onclick="saveAgents()">حفظ الإعدادات محلياً</button>
+    <!-- قسم المحادثات السابقة -->
+    <section class="section-box">
+      <div class="row" style="justify-content:space-between;">
+        <h2>المحادثات السابقة</h2>
+        <button class="btn-primary btn-mini" onclick="startNewSession()">+ محادثة جديدة</button>
+      </div>
+      <label class="memory-toggle">
+        <input type="checkbox" id="memoryEnabled" checked onchange="toggleMemory(this.checked)">
+        تفعيل ذاكرة المحادثات السابقة للـ AI
+      </label>
+      <div id="sessionsList" class="history-list"></div>
+    </section>
+
+    <!-- قسم إدارة النماذج -->
+    <section class="section-box" style="border-bottom:none; padding-bottom:0;">
+      <h2>إدارة النماذج (APIs)</h2>
+      <div id="agentsList" style="display:flex; flex-direction:column; gap:10px;"></div>
+      <button class="btn-primary" onclick="addAgent()">+ إضافة ذكاء اصطناعي جديد</button>
+      <button class="btn-secondary" onclick="saveAgents()">حفظ الإعدادات محلياً</button>
+    </section>
   </aside>
 
   <!-- منطقة المحادثة -->
   <main class="chat-container">
     <header class="chat-header">
-      <h1>المحادثة الجماعية</h1>
+      <h1 id="chatTitle">المحادثة الجماعية</h1>
       <div class="row">
         <button class="btn-secondary" id="roundBtn" onclick="runAiRound()">جولة نقاش تلقائية</button>
-        <button class="btn-danger" id="clearBtn" onclick="clearChat()">مسح المحادثة</button>
+        <button class="btn-danger" id="clearBtn" onclick="clearChat()">مسح الحالية</button>
       </div>
     </header>
 
@@ -272,12 +361,20 @@
   </main>
 
   <script>
-    const STORAGE_KEY = "multi_ai_agents_v1";
+    const AGENTS_KEY = "multi_ai_agents_v2";
+    const SESSIONS_KEY = "multi_ai_sessions_v1";
+    const MEMORY_KEY = "multi_ai_memory_enabled_v1";
+
+    const DEFAULT_CHAT_PROMPT =
+      "أنت مشارك عادي في دردشة جماعية مع المستخدم وباقي النماذج. اكتب ردك المباشر فقط بصوتك، من غير عناوين أو تحليل أو \"ملاحظتي\" أو \"الرد المقترح\"، وبلهجة مختصرة وطبيعية.";
+
     let agents = [];
-    let chatHistory = [];
+    let sessions = []; // { id, title, updatedAt, messages: [{ sender, role, text }] }
+    let currentSessionId = null;
+    let memoryEnabled = true;
+    let fetchedModelsByAgent = {};
     let isBusy = false;
 
-    // توليد ID آمن حتى لو كان المتصفح لا يدعم crypto.randomUUID على file://
     function generateId() {
       if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
         return crypto.randomUUID();
@@ -285,13 +382,39 @@
       return "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
     }
 
+    function getCurrentSession() {
+      return sessions.find(s => s.id === currentSessionId) || null;
+    }
+
+    function saveSessions() {
+      localStorage.setItem(SESSIONS_KEY, JSON.stringify(sessions));
+    }
+
+    function toggleMemory(checked) {
+      memoryEnabled = !!checked;
+      localStorage.setItem(MEMORY_KEY, JSON.stringify(memoryEnabled));
+      setStatus(memoryEnabled ? "تم تفعيل ذاكرة المحادثات السابقة." : "تم إيقاف ذاكرة المحادثات السابقة.");
+    }
+
     function init() {
-      const saved = localStorage.getItem(STORAGE_KEY);
-      if (saved) {
+      // تحميل إعداد ذاكرة المحادثات السابقة
+      const savedMem = localStorage.getItem(MEMORY_KEY);
+      if (savedMem !== null) {
         try {
-          const parsed = JSON.parse(saved);
+          memoryEnabled = JSON.parse(savedMem);
+        } catch {
+          memoryEnabled = true;
+        }
+      }
+      document.getElementById("memoryEnabled").checked = memoryEnabled;
+
+      // تحميل النماذج
+      const savedAgents = localStorage.getItem(AGENTS_KEY);
+      if (savedAgents) {
+        try {
+          const parsed = JSON.parse(savedAgents);
           if (Array.isArray(parsed)) agents = parsed;
-        } catch (e) {
+        } catch {
           agents = [];
         }
       }
@@ -305,7 +428,7 @@
             baseUrl: "",
             model: "gemini-3.5-flash-lite",
             apiKey: "",
-            systemPrompt: "أنت مشارك ذكي ومباشر في محادثة جماعية مع المستخدم ونماذج ذكاء اصطناعي أخرى."
+            systemPrompt: DEFAULT_CHAT_PROMPT
           },
           {
             id: generateId(),
@@ -315,11 +438,116 @@
             baseUrl: "https://api.groq.com/openai/v1/chat/completions",
             model: "openai/gpt-oss-120b",
             apiKey: "",
-            systemPrompt: "أنت مشارك تحليلي ومنطقي في محادثة جماعية. ناقش كلام المستخدم والنموذج الآخر بإيجاز."
+            systemPrompt: DEFAULT_CHAT_PROMPT
           }
         ];
       }
+
+      // تحميل المحادثات السابقة
+      const savedSessions = localStorage.getItem(SESSIONS_KEY);
+      if (savedSessions) {
+        try {
+          const parsed = JSON.parse(savedSessions);
+          if (Array.isArray(parsed)) sessions = parsed;
+        } catch {
+          sessions = [];
+        }
+      }
+
+      if (!sessions.length) {
+        startNewSession(false);
+      } else {
+        currentSessionId = sessions[0].id;
+        renderSessions();
+        renderCurrentChat();
+      }
+
       renderAgents();
+    }
+
+    function startNewSession(announce = true) {
+      if (isBusy) return;
+      const newSession = {
+        id: generateId(),
+        title: "محادثة جديدة",
+        updatedAt: new Date().toISOString(),
+        messages: []
+      };
+      sessions.unshift(newSession);
+      currentSessionId = newSession.id;
+      saveSessions();
+      renderSessions();
+      renderCurrentChat();
+      if (announce) setStatus("تم فتح محادثة جديدة.");
+    }
+
+    function selectSession(id) {
+      if (isBusy) return;
+      if (currentSessionId === id) return;
+      currentSessionId = id;
+      renderSessions();
+      renderCurrentChat();
+      setStatus("تم فتح المحادثة السابقة.");
+    }
+
+    function deleteSession(id, event) {
+      event.stopPropagation();
+      if (isBusy) return;
+      sessions = sessions.filter(s => s.id !== id);
+      if (!sessions.length) {
+        startNewSession(false);
+      } else if (currentSessionId === id) {
+        currentSessionId = sessions[0].id;
+      }
+      saveSessions();
+      renderSessions();
+      renderCurrentChat();
+      setStatus("تم حذف المحادثة.");
+    }
+
+    function renderSessions() {
+      const list = document.getElementById("sessionsList");
+      list.innerHTML = "";
+
+      sessions.forEach(s => {
+        const div = document.createElement("div");
+        div.className = "history-item" + (s.id === currentSessionId ? " active" : "");
+        div.onclick = () => selectSession(s.id);
+
+        const dateLabel = new Date(s.updatedAt).toLocaleDateString("ar", {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit"
+        });
+
+        div.innerHTML = `
+          <div class="history-item-info">
+            <div class="history-item-title">${escapeHtml(s.title)}</div>
+            <div class="history-item-meta">${s.messages.length} رسالة • ${escapeHtml(dateLabel)}</div>
+          </div>
+          <button class="btn-danger btn-mini" onclick="deleteSession('${s.id}', event)" title="حذف">✕</button>
+        `;
+        list.appendChild(div);
+      });
+    }
+
+    function renderCurrentChat() {
+      const session = getCurrentSession();
+      const box = document.getElementById("chatMessages");
+      const titleEl = document.getElementById("chatTitle");
+      box.innerHTML = "";
+
+      if (!session) return;
+      titleEl.textContent = session.title || "المحادثة الجماعية";
+
+      session.messages.forEach(m => {
+        const msgDiv = document.createElement("div");
+        msgDiv.className = `message ${m.role}`;
+        msgDiv.innerHTML = `<div class="sender">${escapeHtml(m.sender)}</div><div>${escapeHtml(m.text)}</div>`;
+        box.appendChild(msgDiv);
+      });
+      box.scrollTop = box.scrollHeight;
     }
 
     function addAgent() {
@@ -331,7 +559,7 @@
         baseUrl: "https://openrouter.ai/api/v1/chat/completions",
         model: "openai/gpt-4o-mini",
         apiKey: "",
-        systemPrompt: "أنت مشارك في محادثة جماعية. رد بأسلوب واضح ومختصر."
+        systemPrompt: DEFAULT_CHAT_PROMPT
       });
       renderAgents();
       saveAgents();
@@ -339,6 +567,7 @@
 
     function removeAgent(id) {
       agents = agents.filter(a => a.id !== id);
+      delete fetchedModelsByAgent[id];
       renderAgents();
       saveAgents();
     }
@@ -350,18 +579,18 @@
 
       if (field === "provider") {
         if (value === "gemini") {
-          agent.model = "gemini-2.0-flash";
+          agent.model = "gemini-3.5-flash-lite";
           agent.baseUrl = "";
         } else {
-          if (!agent.baseUrl) agent.baseUrl = "https://api.openai.com/v1/chat/completions";
-          if (agent.model.startsWith("gemini-")) agent.model = "gpt-4o-mini";
+          if (!agent.baseUrl) agent.baseUrl = "https://api.groq.com/openai/v1/chat/completions";
+          if (agent.model.startsWith("gemini-")) agent.model = "";
         }
         renderAgents();
       }
     }
 
     function saveAgents() {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(agents));
+      localStorage.setItem(AGENTS_KEY, JSON.stringify(agents));
       setStatus("تم حفظ الإعدادات في المتصفح.");
     }
 
@@ -370,6 +599,7 @@
       list.innerHTML = "";
 
       agents.forEach(agent => {
+        const modelsList = fetchedModelsByAgent[agent.id] || [];
         const card = document.createElement("div");
         card.className = "agent-card";
         card.innerHTML = `
@@ -390,13 +620,22 @@
           ${agent.provider === "openai" ? `
           <div>
             <label>رابط الـ API (Endpoint URL)</label>
-            <input type="text" value="${escapeHtml(agent.baseUrl)}" oninput="updateAgent('${agent.id}', 'baseUrl', this.value)" placeholder="https://api.openai.com/v1/chat/completions">
+            <input type="text" value="${escapeHtml(agent.baseUrl)}" oninput="updateAgent('${agent.id}', 'baseUrl', this.value)" placeholder="https://api.groq.com/openai/v1/chat/completions">
           </div>
           ` : ""}
 
           <div>
-            <label>اسم الموديل (Model)</label>
-            <input type="text" value="${escapeHtml(agent.model)}" oninput="updateAgent('${agent.id}', 'model', this.value)" placeholder="gemini-2.0-flash">
+            <div class="row" style="justify-content:space-between; margin-bottom:4px;">
+              <label style="margin:0;">اسم الموديل (Model)</label>
+              ${agent.provider === "openai" ? `<button type="button" class="btn-secondary btn-mini" onclick="loadModels('${agent.id}')">جلب الموديلات</button>` : ""}
+            </div>
+            <input type="text" value="${escapeHtml(agent.model)}" oninput="updateAgent('${agent.id}', 'model', this.value)" placeholder="${agent.provider === "gemini" ? "gemini-3.5-flash-lite" : "اضغط جلب الموديلات أو اكتب ID"}">
+            ${modelsList.length ? `
+              <select style="margin-top:6px;" onchange="updateAgent('${agent.id}', 'model', this.value); renderAgents(); saveAgents();">
+                <option value="">-- اختر من الموديلات المتاحة --</option>
+                ${modelsList.map(id => `<option value="${escapeHtml(id)}" ${agent.model === id ? "selected" : ""}>${escapeHtml(id)}</option>`).join("")}
+              </select>
+            ` : ""}
           </div>
 
           <div>
@@ -413,8 +652,64 @@
       });
     }
 
+    async function loadModels(agentId) {
+      const agent = agents.find(a => a.id === agentId);
+      if (!agent?.apiKey?.trim()) {
+        setStatus("حط مفتاح الـ API أولاً لجلب الموديلات.");
+        return;
+      }
+
+      const baseUrl = (agent.baseUrl || "https://api.groq.com/openai/v1/chat/completions").trim();
+      const modelsUrl = baseUrl.replace(/\/chat\/completions\/?$/, "/models");
+
+      setStatus(`جاري جلب الموديلات لـ ${agent.name}...`);
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
+
+      try {
+        const res = await fetch(modelsUrl, {
+          headers: { Authorization: `Bearer ${agent.apiKey.trim()}` },
+          signal: controller.signal
+        });
+        const data = await parseJsonSafe(res);
+        if (!res.ok) throw new Error(data.error?.message || `HTTP ${res.status}`);
+
+        const ids = (data.data || [])
+          .map(m => m.id)
+          .filter(Boolean)
+          .filter(id => !/whisper|tts|orpheus|guard|moderation|embedding/i.test(id));
+
+        fetchedModelsByAgent[agentId] = ids;
+        if (ids.length && !agent.model) {
+          agent.model = ids[0];
+        }
+        renderAgents();
+        saveAgents();
+        setStatus(`تم جلب ${ids.length} موديل لـ ${agent.name}.`);
+      } catch (err) {
+        setStatus(`فشل جلب الموديلات: ${err.name === "AbortError" ? "انتهت المهلة" : err.message}`);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
     function appendMessage(sender, role, text) {
-      chatHistory.push({ sender, role, text });
+      const session = getCurrentSession();
+      if (!session) return;
+
+      session.messages.push({ sender, role, text });
+      session.updatedAt = new Date().toISOString();
+
+      if (role === "user" && session.title === "محادثة جديدة") {
+        session.title = text.slice(0, 32) + (text.length > 32 ? "..." : "");
+        document.getElementById("chatTitle").textContent = session.title;
+      }
+
+      // نقل المحادثة الحالية للأعلى في القائمة
+      sessions = [session, ...sessions.filter(s => s.id !== session.id)];
+      saveSessions();
+      renderSessions();
+
       const box = document.getElementById("chatMessages");
       const msgDiv = document.createElement("div");
       msgDiv.className = `message ${role}`;
@@ -423,8 +718,33 @@
       box.scrollTop = box.scrollHeight;
     }
 
+    function buildPastMemoryContext() {
+      if (!memoryEnabled) return "";
+      const pastSessions = sessions
+        .filter(s => s.id !== currentSessionId && s.messages.length > 0)
+        .slice(0, 3); // آخر 3 محادثات سابقة
+
+      if (!pastSessions.length) return "";
+
+      const chunks = pastSessions.map(s => {
+        const snippet = s.messages
+          .slice(-4) // آخر 4 رسائل من كل محادثة سابقة
+          .map(m => `[${m.sender}]: ${m.text.slice(0, 180)}`)
+          .join("\n");
+        return `--- محادثة سابقة (${s.title}) ---\n${snippet}`;
+      });
+
+      return `معلومات من محادثات سابقة (للرجوع إليها عند الحاجة فقط، لا تذكرها إلا إذا كانت ذات صلة):\n${chunks.join("\n\n")}\n\n`;
+    }
+
     function buildTranscript() {
-      return chatHistory.slice(-15).map(m => `[${m.sender}]: ${m.text}`).join("\n");
+      const session = getCurrentSession();
+      if (!session) return "";
+      const currentContext = session.messages
+        .slice(-15)
+        .map(m => `[${m.sender}]: ${m.text}`)
+        .join("\n");
+      return buildPastMemoryContext() + `المحادثة الحالية:\n${currentContext}`;
     }
 
     async function parseJsonSafe(res) {
@@ -436,9 +756,18 @@
       }
     }
 
+    function cleanReplyText(text, senderName) {
+      let out = String(text || "").trim();
+      const escapedSender = senderName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      out = out.replace(new RegExp(`^\\s*\\[?${escapedSender}\\]?\\s*[:\\-]\\s*`, "i"), "");
+      out = out.replace(/^\s*(ملاحظتي|تحليل سريع|الرد المقترح).*$/gm, "").trim();
+      return out || "(رد فارغ)";
+    }
+
     async function callAgent(agent) {
       const apiKey = (agent.apiKey || "").trim();
-      const model = (agent.model || "").trim();
+      const rawModel = (agent.model || "").trim();
+      const model = agent.provider === "gemini" ? rawModel.replace(/^models\//, "") : rawModel;
       const baseUrl = (agent.baseUrl || "").trim();
       const sysPrompt = (agent.systemPrompt || "").trim();
 
@@ -450,7 +779,12 @@
       }
 
       const transcript = buildTranscript();
-      const promptText = `هذه محادثة جماعية حالية:\n${transcript}\n\nأجب الآن بصفتك (${agent.name}) بناءً على السياق أعلاه:`;
+      const promptText =
+        `${transcript}\n\n` +
+        `اكتب ردك المباشر الآن كـ "${agent.name}" (بدون أي مقدمات أو تحليل أو اقتباس):`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 20000);
 
       try {
         if (agent.provider === "gemini") {
@@ -465,11 +799,13 @@
           const res = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(payload)
+            body: JSON.stringify(payload),
+            signal: controller.signal
           });
           const data = await parseJsonSafe(res);
           if (!res.ok) throw new Error(data.error?.message || `فشل الاتصال بـ Gemini (${res.status})`);
-          return data.candidates?.[0]?.content?.parts?.[0]?.text || "(رد فارغ)";
+          const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text || "(رد فارغ)";
+          return cleanReplyText(rawText, agent.name);
         } else {
           if (!baseUrl) {
             throw new Error("رابط الـ Endpoint URL فارغ");
@@ -486,14 +822,21 @@
               "Content-Type": "application/json",
               "Authorization": `Bearer ${apiKey}`
             },
-            body: JSON.stringify({ model, messages })
+            body: JSON.stringify({ model, messages }),
+            signal: controller.signal
           });
           const data = await parseJsonSafe(res);
           if (!res.ok) throw new Error(data.error?.message || `فشل الاتصال بالـ API (${res.status})`);
-          return data.choices?.[0]?.message?.content || "(رد فارغ)";
+          const rawText = data.choices?.[0]?.message?.content || "(رد فارغ)";
+          return cleanReplyText(rawText, agent.name);
         }
       } catch (err) {
+        if (err.name === "AbortError") {
+          return `❌ خطأ (${agent.name}): انتهت مهلة الطلب (20 ثانية)`;
+        }
         return `❌ خطأ (${agent.name}): ${err.message}`;
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -505,8 +848,9 @@
     }
 
     async function runAiRound() {
+      const session = getCurrentSession();
       if (isBusy) return;
-      if (!chatHistory.length) {
+      if (!session || !session.messages.length) {
         setStatus("اكتب رسالة أولاً لبدء النقاش.");
         return;
       }
@@ -545,9 +889,14 @@
 
     function clearChat() {
       if (isBusy) return;
-      chatHistory = [];
-      document.getElementById("chatMessages").innerHTML = "";
-      setStatus("تم مسح المحادثة.");
+      const session = getCurrentSession();
+      if (!session) return;
+      session.messages = [];
+      session.title = "محادثة جديدة";
+      saveSessions();
+      renderSessions();
+      renderCurrentChat();
+      setStatus("تم مسح المحادثة الحالية.");
     }
 
     function setStatus(msg) {

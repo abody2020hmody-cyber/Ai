@@ -103,12 +103,17 @@
       transition: 0.2s;
     }
 
+    button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
     .btn-primary {
       background: var(--accent);
       color: #0f172a;
     }
 
-    .btn-primary:hover {
+    .btn-primary:hover:not(:disabled) {
       background: var(--accent-hover);
     }
 
@@ -207,8 +212,9 @@
     .status-bar {
       font-size: 12px;
       color: var(--muted);
-      padding: 4px 20px;
+      padding: 6px 20px;
       background: var(--bg);
+      border-bottom: 1px solid var(--border);
     }
 
     .row {
@@ -220,10 +226,13 @@
       body {
         flex-direction: column;
         overflow-y: auto;
+        height: auto;
+        min-height: 100vh;
       }
       .sidebar {
         width: 100%;
-        height: 45vh;
+        height: auto;
+        max-height: 45vh;
         border-left: none;
         border-bottom: 1px solid var(--border);
       }
@@ -248,8 +257,8 @@
     <header class="chat-header">
       <h1>المحادثة الجماعية</h1>
       <div class="row">
-        <button class="btn-secondary" onclick="runAiRound()">جولة نقاش تلقائية</button>
-        <button class="btn-danger" onclick="clearChat()">مسح المحادثة</button>
+        <button class="btn-secondary" id="roundBtn" onclick="runAiRound()">جولة نقاش تلقائية</button>
+        <button class="btn-danger" id="clearBtn" onclick="clearChat()">مسح المحادثة</button>
       </div>
     </header>
 
@@ -265,15 +274,23 @@
   <script>
     const STORAGE_KEY = "multi_ai_agents_v1";
     let agents = [];
-    let chatHistory = []; // { sender: string, role: 'user'|'bot', text: string }
+    let chatHistory = [];
     let isBusy = false;
 
-    // تحميل الإعدادات الافتراضية أو المحفوظة
+    // توليد ID آمن حتى لو كان المتصفح لا يدعم crypto.randomUUID على file://
+    function generateId() {
+      if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+        return crypto.randomUUID();
+      }
+      return "id-" + Date.now() + "-" + Math.random().toString(36).slice(2, 9);
+    }
+
     function init() {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
         try {
-          agents = JSON.parse(saved);
+          const parsed = JSON.parse(saved);
+          if (Array.isArray(parsed)) agents = parsed;
         } catch (e) {
           agents = [];
         }
@@ -281,17 +298,17 @@
       if (!agents.length) {
         agents = [
           {
-            id: crypto.randomUUID(),
+            id: generateId(),
             enabled: true,
             name: "Gemini",
             provider: "gemini",
             baseUrl: "",
-            model: "gemini-2.8-flash",
+            model: "gemini-2.0-flash",
             apiKey: "",
             systemPrompt: "أنت مشارك ذكي ومباشر في محادثة جماعية مع المستخدم ونماذج ذكاء اصطناعي أخرى."
           },
           {
-            id: crypto.randomUUID(),
+            id: generateId(),
             enabled: true,
             name: "Groq / OpenAI",
             provider: "openai",
@@ -307,7 +324,7 @@
 
     function addAgent() {
       agents.push({
-        id: crypto.randomUUID(),
+        id: generateId(),
         enabled: true,
         name: "AI #" + (agents.length + 1),
         provider: "openai",
@@ -328,15 +345,16 @@
 
     function updateAgent(id, field, value) {
       const agent = agents.find(a => a.id === id);
-      if (agent) {
-        agent[field] = value;
-      }
+      if (!agent) return;
+      agent[field] = value;
+
       if (field === "provider") {
         if (value === "gemini") {
           agent.model = "gemini-2.0-flash";
           agent.baseUrl = "";
-        } else if (!agent.baseUrl) {
-          agent.baseUrl = "https://api.openai.com/v1/chat/completions";
+        } else {
+          if (!agent.baseUrl) agent.baseUrl = "https://api.openai.com/v1/chat/completions";
+          if (agent.model.startsWith("gemini-")) agent.model = "gpt-4o-mini";
         }
         renderAgents();
       }
@@ -406,13 +424,29 @@
     }
 
     function buildTranscript() {
-      // نرسل آخر 15 رسالة كسياق للمحادثة الجماعية
       return chatHistory.slice(-15).map(m => `[${m.sender}]: ${m.text}`).join("\n");
     }
 
+    async function parseJsonSafe(res) {
+      const raw = await res.text();
+      try {
+        return JSON.parse(raw);
+      } catch {
+        throw new Error(`استجابة غير صالحة من السيرفر (HTTP ${res.status})`);
+      }
+    }
+
     async function callAgent(agent) {
-      if (!agent.apiKey.trim()) {
+      const apiKey = (agent.apiKey || "").trim();
+      const model = (agent.model || "").trim();
+      const baseUrl = (agent.baseUrl || "").trim();
+      const sysPrompt = (agent.systemPrompt || "").trim();
+
+      if (!apiKey) {
         return `⚠️ خطأ: مفتاح الـ API غير موجود لـ ${agent.name}`;
+      }
+      if (!model) {
+        return `⚠️ خطأ: اسم الموديل فارغ لـ ${agent.name}`;
       }
 
       const transcript = buildTranscript();
@@ -420,40 +454,54 @@
 
       try {
         if (agent.provider === "gemini") {
-          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(agent.model)}:generateContent?key=${encodeURIComponent(agent.apiKey)}`;
+          const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+          const payload = {
+            contents: [{ role: "user", parts: [{ text: promptText }] }]
+          };
+          if (sysPrompt) {
+            payload.systemInstruction = { parts: [{ text: sysPrompt }] };
+          }
+
           const res = await fetch(url, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              systemInstruction: { parts: [{ text: agent.systemPrompt }] },
-              contents: [{ role: "user", parts: [{ text: promptText }] }]
-            })
+            body: JSON.stringify(payload)
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error?.message || "فشل الاتصال بـ Gemini");
+          const data = await parseJsonSafe(res);
+          if (!res.ok) throw new Error(data.error?.message || `فشل الاتصال بـ Gemini (${res.status})`);
           return data.candidates?.[0]?.content?.parts?.[0]?.text || "(رد فارغ)";
         } else {
-          const res = await fetch(agent.baseUrl.trim(), {
+          if (!baseUrl) {
+            throw new Error("رابط الـ Endpoint URL فارغ");
+          }
+          const messages = [];
+          if (sysPrompt) {
+            messages.push({ role: "system", content: sysPrompt });
+          }
+          messages.push({ role: "user", content: promptText });
+
+          const res = await fetch(baseUrl, {
             method: "POST",
             headers: {
               "Content-Type": "application/json",
-              "Authorization": `Bearer ${agent.apiKey.trim()}`
+              "Authorization": `Bearer ${apiKey}`
             },
-            body: JSON.stringify({
-              model: agent.model.trim(),
-              messages: [
-                { role: "system", content: agent.systemPrompt },
-                { role: "user", content: promptText }
-              ]
-            })
+            body: JSON.stringify({ model, messages })
           });
-          const data = await res.json();
-          if (!res.ok) throw new Error(data.error?.message || "فشل الاتصال بالـ API");
+          const data = await parseJsonSafe(res);
+          if (!res.ok) throw new Error(data.error?.message || `فشل الاتصال بالـ API (${res.status})`);
           return data.choices?.[0]?.message?.content || "(رد فارغ)";
         }
       } catch (err) {
         return `❌ خطأ (${agent.name}): ${err.message}`;
       }
+    }
+
+    function setBusyState(state) {
+      isBusy = state;
+      document.getElementById("sendBtn").disabled = state;
+      document.getElementById("roundBtn").disabled = state;
+      document.getElementById("clearBtn").disabled = state;
     }
 
     async function runAiRound() {
@@ -469,19 +517,19 @@
         return;
       }
 
-      isBusy = true;
-      document.getElementById("sendBtn").disabled = true;
+      setBusyState(true);
       saveAgents();
 
-      for (const agent of activeAgents) {
-        setStatus(`جاري انتظار رد: ${agent.name}...`);
-        const reply = await callAgent(agent);
-        appendMessage(agent.name, "bot", reply);
+      try {
+        for (const agent of activeAgents) {
+          setStatus(`جاري انتظار رد: ${agent.name}...`);
+          const reply = await callAgent(agent);
+          appendMessage(agent.name, "bot", reply);
+        }
+        setStatus("تمت الجولة.");
+      } finally {
+        setBusyState(false);
       }
-
-      setStatus("تمت الجولة.");
-      isBusy = false;
-      document.getElementById("sendBtn").disabled = false;
     }
 
     async function sendUserMessage() {
@@ -496,6 +544,7 @@
     }
 
     function clearChat() {
+      if (isBusy) return;
       chatHistory = [];
       document.getElementById("chatMessages").innerHTML = "";
       setStatus("تم مسح المحادثة.");
@@ -510,10 +559,10 @@
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
-        .replace(/"/g, "&quot;");
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
     }
 
-    // إرسال عند الضغط على Enter بدون Shift
     document.getElementById("userInput").addEventListener("keydown", e => {
       if (e.key === "Enter" && !e.shiftKey) {
         e.preventDefault();
